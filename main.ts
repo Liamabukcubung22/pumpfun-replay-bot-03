@@ -30,11 +30,11 @@ const BOUNCE = 0.2; // buy only after price bounced >= 20% off the low
 const ARM_TIMEOUT = 60; // give up waiting for the bounce after this many slots
 const STAKE_LAMPORTS = (LAMPORTS_PER_SOL * 2n) / 10n; // 0.2 SOL per coin
 const MIN_BUY_LAMPORTS = LAMPORTS_PER_SOL / 200n; // 0.005 SOL
-const TAKE_PROFIT = 100; // no fixed take-profit: let runners run on the trail
+const TAKE_PROFIT = 0.15;
 const STOP_LOSS = 0.15;
-const TRAIL = 0.15;
-const TRAIL_ARM = 0.2;
-const MAX_HOLD_SLOTS = 300;
+const TRAIL = 0.08;
+const TRAIL_ARM = 0.05;
+const MAX_HOLD_SLOTS = 90;
 const MAX_SLIPPAGE_BPS = 10_000;
 
 type Phase = 'watch' | 'armed';
@@ -54,9 +54,6 @@ interface CoinState {
 }
 
 const coins = new Map<string, CoinState>();
-
-// ---- diagnostics (stderr only; never stdout) ----
-const DBG = { batches: 0, events: 0, creates: 0, trades: 0, arms: 0, bounceHits: 0, buyTries: 0, skipSlots: 0, skipCap: 0, skipCash: 0, buys: 0, sells: 0 };
 
 function priceOf(virtualQuote: bigint, virtualToken: bigint): number {
   if (virtualToken === 0n) return 0;
@@ -85,8 +82,6 @@ await runBot({
   onBatch(state, batch) {
     const orders: OrderInput[] = [];
     const now = batch.slot;
-    DBG.batches += 1;
-    DBG.events += batch.events.length;
     const txFee = state.txFeeLamports();
     let free = state.freeCashLamports();
     let slotsOpen = state.hello.caps.max_open_positions - state.committedPositionCount();
@@ -115,7 +110,6 @@ await runBot({
       if (done) {
         orders.push({ side: 'sell', mint, token_amount: holding.token_amount, max_slippage_bps: MAX_SLIPPAGE_BPS });
         s.inPos = false;
-        DBG.sells += 1;
       }
     }
 
@@ -126,8 +120,6 @@ await runBot({
     // base and understate every runup. Trade prices use the curve state.
     for (const e of batch.events) {
       if (e.event === 'CompleteEvent') continue;
-      if (e.event === 'CreateEvent') DBG.creates += 1;
-      if (e.event === 'TradeEvent') DBG.trades += 1;
       const mint = e.mint;
       const curve = state.curves.get(mint);
       if (curve === undefined) continue;
@@ -159,10 +151,7 @@ await runBot({
         const runup = s.peak / s.createPrice - 1;
         const dip = 1 - s.low / s.peak;
         const dumpFast = s.lowSlot - s.peakSlot <= MAX_DUMP_SLOTS;
-        if (runup >= MIN_RUNUP && dip >= DIP && dumpFast) {
-          s.phase = 'armed';
-          DBG.arms += 1;
-        }
+        if (runup >= MIN_RUNUP && dip >= DIP && dumpFast) s.phase = 'armed';
       } else {
         // armed: waiting for the bounce + fresh buy flow
         if (pr < s.low) {
@@ -172,16 +161,13 @@ await runBot({
         const bounce = pr / s.low - 1;
         const freshBuy = e.event === 'TradeEvent' && e.is_buy;
         if (bounce >= BOUNCE && freshBuy) {
-          DBG.bounceHits += 1;
-          DBG.buyTries += 1;
-          if (slotsOpen <= 0) { DBG.skipSlots += 1; continue; }
+          if (slotsOpen <= 0) continue;
           const cap = state.maxBuyLamports(mint);
           const amount = cap < STAKE_LAMPORTS ? cap : STAKE_LAMPORTS;
-          if (amount < MIN_BUY_LAMPORTS) { DBG.skipCap += 1; continue; }
-          if (free < amount + txFee) { DBG.skipCash += 1; continue; }
+          if (amount < MIN_BUY_LAMPORTS) continue;
+          if (free < amount + txFee) continue;
           const buy: BuyInput = { side: 'buy', mint, quote_lamports: amount, max_slippage_bps: MAX_SLIPPAGE_BPS };
           orders.push(buy);
-          DBG.buys += 1;
           free -= amount + txFee;
           slotsOpen -= 1;
           s.inPos = true;
@@ -205,8 +191,5 @@ await runBot({
       if (orders.length >= state.hello.caps.max_orders_per_batch) break;
     }
     return orders;
-  },
-  onDone() {
-    console.error(`DBG ${JSON.stringify(DBG)}`);
   },
 });
