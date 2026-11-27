@@ -55,6 +55,9 @@ interface CoinState {
 
 const coins = new Map<string, CoinState>();
 
+// ---- diagnostics (stderr only; never stdout) ----
+const DBG = { batches: 0, events: 0, creates: 0, trades: 0, arms: 0, bounceHits: 0, buyTries: 0, skipSlots: 0, skipCap: 0, skipCash: 0, buys: 0, sells: 0 };
+
 function priceOf(virtualQuote: bigint, virtualToken: bigint): number {
   if (virtualToken === 0n) return 0;
   return Number(virtualQuote) / Number(virtualToken);
@@ -82,6 +85,8 @@ await runBot({
   onBatch(state, batch) {
     const orders: OrderInput[] = [];
     const now = batch.slot;
+    DBG.batches += 1;
+    DBG.events += batch.events.length;
     const txFee = state.txFeeLamports();
     let free = state.freeCashLamports();
     let slotsOpen = state.hello.caps.max_open_positions - state.committedPositionCount();
@@ -110,12 +115,15 @@ await runBot({
       if (done) {
         orders.push({ side: 'sell', mint, token_amount: holding.token_amount, max_slippage_bps: MAX_SLIPPAGE_BPS });
         s.inPos = false;
+        DBG.sells += 1;
       }
     }
 
     // ---- entry pass: track peak/low from this batch's events ----
     for (const e of batch.events) {
       if (e.event === 'CompleteEvent') continue;
+      if (e.event === 'CreateEvent') DBG.creates += 1;
+      if (e.event === 'TradeEvent') DBG.trades += 1;
       const mint = e.mint;
       const curve = state.curves.get(mint);
       if (curve === undefined) continue;
@@ -138,7 +146,10 @@ await runBot({
         const runup = s.peak / s.createPrice - 1;
         const dip = 1 - s.low / s.peak;
         const dumpFast = s.lowSlot - s.peakSlot <= MAX_DUMP_SLOTS;
-        if (runup >= MIN_RUNUP && dip >= DIP && dumpFast) s.phase = 'armed';
+        if (runup >= MIN_RUNUP && dip >= DIP && dumpFast) {
+          s.phase = 'armed';
+          DBG.arms += 1;
+        }
       } else {
         // armed: waiting for the bounce + fresh buy flow
         if (pr < s.low) {
@@ -148,13 +159,16 @@ await runBot({
         const bounce = pr / s.low - 1;
         const freshBuy = e.event === 'TradeEvent' && e.is_buy;
         if (bounce >= BOUNCE && freshBuy) {
-          if (slotsOpen <= 0) continue;
+          DBG.bounceHits += 1;
+          DBG.buyTries += 1;
+          if (slotsOpen <= 0) { DBG.skipSlots += 1; continue; }
           const cap = state.maxBuyLamports(mint);
           const amount = cap < STAKE_LAMPORTS ? cap : STAKE_LAMPORTS;
-          if (amount < MIN_BUY_LAMPORTS) continue;
-          if (free < amount + txFee) continue;
+          if (amount < MIN_BUY_LAMPORTS) { DBG.skipCap += 1; continue; }
+          if (free < amount + txFee) { DBG.skipCash += 1; continue; }
           const buy: BuyInput = { side: 'buy', mint, quote_lamports: amount, max_slippage_bps: MAX_SLIPPAGE_BPS };
           orders.push(buy);
+          DBG.buys += 1;
           free -= amount + txFee;
           slotsOpen -= 1;
           s.inPos = true;
@@ -178,5 +192,8 @@ await runBot({
       if (orders.length >= state.hello.caps.max_orders_per_batch) break;
     }
     return orders;
+  },
+  onDone() {
+    console.error(`DBG ${JSON.stringify(DBG)}`);
   },
 });
