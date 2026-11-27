@@ -26,15 +26,15 @@ import { LAMPORTS_PER_SOL, runBot, type BuyInput, type OrderInput } from './vend
 const MIN_RUNUP = 1.0; // peak must be >= 2x the create price
 const DIP = 0.25; // low must be >= 25% below the peak
 const MAX_DUMP_SLOTS = 25; // peak -> low within this many slots
-const BOUNCE = 0.15; // buy only after price bounced >= 15% off the low
+const BOUNCE = 0.2; // buy only after price bounced >= 20% off the low
 const ARM_TIMEOUT = 60; // give up waiting for the bounce after this many slots
 const STAKE_LAMPORTS = (LAMPORTS_PER_SOL * 2n) / 10n; // 0.2 SOL per coin
 const MIN_BUY_LAMPORTS = LAMPORTS_PER_SOL / 200n; // 0.005 SOL
-const TAKE_PROFIT = 0.15;
+const TAKE_PROFIT = 100; // no fixed take-profit: let runners run on the trail
 const STOP_LOSS = 0.15;
-const TRAIL = 0.08;
-const TRAIL_ARM = 0.05;
-const MAX_HOLD_SLOTS = 90;
+const TRAIL = 0.15;
+const TRAIL_ARM = 0.2;
+const MAX_HOLD_SLOTS = 300;
 const MAX_SLIPPAGE_BPS = 10_000;
 
 type Phase = 'watch' | 'armed';
