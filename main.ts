@@ -120,6 +120,10 @@ await runBot({
     }
 
     // ---- entry pass: track peak/low from this batch's events ----
+    // NOTE: the create price must come from the CreateEvent's own reserves.
+    // The curve's price by the time the batch is applied already includes the
+    // create slot's trades (median +13%, p90 +99%), which would inflate the
+    // base and understate every runup. Trade prices use the curve state.
     for (const e of batch.events) {
       if (e.event === 'CompleteEvent') continue;
       if (e.event === 'CreateEvent') DBG.creates += 1;
@@ -130,7 +134,16 @@ await runBot({
       const pr = priceOf(curve.virtual_quote_reserves, curve.virtual_token_reserves);
       if (pr <= 0) continue;
       let s = coins.get(mint);
-      if (s === undefined) s = fresh(mint, now, pr);
+      if (s === undefined) {
+        s = fresh(mint, now, pr);
+        if (e.event === 'CreateEvent') {
+          s.createPrice = priceOf(BigInt(e.virtual_sol_reserves), BigInt(e.virtual_token_reserves));
+          s.peak = s.createPrice;
+          s.peakSlot = now;
+          s.low = s.createPrice;
+          s.lowSlot = now;
+        }
+      }
       if (s.inPos || s.entries >= 1) continue;
       if (pr > s.peak) {
         s.peak = pr;
